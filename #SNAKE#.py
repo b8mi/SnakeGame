@@ -15,16 +15,18 @@ else:
     import termios
     import tty
 
-RESET = "\033[0m"
-DIM = "\033[90m"
-WHITE = "\033[97m"
-BOLD = "\033[1m"
-HEAD = f"{BOLD}{WHITE}% {RESET}"
-BODY = f"{WHITE}# {RESET}"
-FOOD = f"{BOLD}{WHITE}* {RESET}"
-BG = (f"{DIM}▪ {RESET}", f"{DIM}▫ {RESET}")
+MODES = {
+    "1": "PLAY",
+    "2": "ZEN",
+    "3": "BORDERLESS",
+    "4": "ZEN AI"
+}
 
-SCORE_FILE = Path.home() / ".snake_leaderboard.json"
+DIFFICULTIES = {
+    "1": ("Easy", 0.20),
+    "2": ("Normal", 0.13),
+    "3": ("Hard", 0.065)
+}
 
 DIRECTIONS = {
     "w": (0, -1),
@@ -39,36 +41,50 @@ DIRECTIONS = {
 
 MOVES = ((0, -1), (0, 1), (-1, 0), (1, 0))
 
-MODES = {
-    "1": "PLAY",
-    "2": "ZEN",
-    "3": "BORDERLESS",
-    "4": "ZEN AI"
-}
+SCORE_FILE = Path.home() / ".snake_leaderboard.json"
 
-DIFFICULTIES = {
-    "1": ("Easy", 0.20),
-    "2": ("Normal", 0.13),
-    "3": ("Hard", 0.065)
-}
+RESET = "\033[0m"
+BOLD = "\033[1m"
+WHITE = "\033[97m"
+DIM = "\033[90m"
+FOOD = f"{BOLD}{WHITE}* {RESET}"
+BODY = f"{WHITE}# {RESET}"
+HEAD = f"{BOLD}{WHITE}% {RESET}"
+BG = (f"{DIM}▪ {RESET}", f"{DIM}▫ {RESET}")
 
+def main():
+    if os.name == "nt":
+        os.system("")
 
-def dimensions():
-    while True:
-        try:
-            width = int(input("x (width): "))
-            height = int(input("y (height): "))
+    if not sys.stdin.isatty():
+        print("Run this game in an interactive terminal.")
+        return
 
-        except ValueError:
-            print("Enter whole numbers.")
-            continue
+    try:
+        while True:
+            mode = choose_mode()
 
-        if min(width, height) < 2:
-            print("Both dimensions must be at least 2.")
-            continue
+            if mode is None:
+                return
 
-        return width, height
+            width, height = dimensions()
+            difficulty, delay = choose_difficulty()
 
+            check_terminal(width, height)
+
+            if mode == "ZEN" and width % 2 and height % 2:
+                print("Both dimensions are odd. Hamiltonian mode leaves one column unused.")
+                input("Press Enter to start...")
+
+            elif mode == "BORDERLESS":
+                print("Cross any edge to appear on the opposite side.")
+                print("Body collisions still count.")
+                input("Press Enter to start...")
+
+            run(width, height, mode, difficulty, delay)
+
+    except (KeyboardInterrupt, EOFError):
+        print("\nGoodbye!")
 
 def choose_mode():
     aliases = {
@@ -109,7 +125,6 @@ def choose_mode():
         else:
             print("Invalid choice.")
 
-
 def choose_difficulty():
     print("\n1) Easy")
     print("2) Normal")
@@ -124,375 +139,40 @@ def choose_difficulty():
 
         print("Invalid difficulty.")
 
-
-def load_scores():
-    try:
-        data = json.loads(SCORE_FILE.read_text(encoding="utf-8"))
-
-        if not isinstance(data, list):
-            return []
-
-        return [
-            row for row in data
-            if isinstance(row, dict)
-            and isinstance(row.get("score"), int)
-            and all(
-                isinstance(row.get(key), str)
-                for key in ("mode", "difficulty", "board", "name")
-            )
-        ]
-
-    except (OSError, ValueError):
-        return []
-
-
-def save_score(mode, difficulty, width, height, score):
-    if score <= 0:
-        return
-
-    name = input("Leaderboard name [Player]: ").strip()[:24] or "Player"
-    records = load_scores()
-    board = f"{width}x{height}"
-
-    records.append({
-        "name": name,
-        "mode": mode,
-        "difficulty": difficulty,
-        "board": board,
-        "score": score
-    })
-
-    group = sorted(
-        (
-            row for row in records
-            if (row["mode"], row["difficulty"], row["board"])
-            == (mode, difficulty, board)
-        ),
-        key=lambda row: row["score"],
-        reverse=True
-    )[:10]
-
-    records = [
-        row for row in records
-        if (row["mode"], row["difficulty"], row["board"])
-        != (mode, difficulty, board)
-    ] + group
-
-    temporary = SCORE_FILE.with_suffix(".tmp")
-
-    try:
-        temporary.write_text(json.dumps(records, indent=2), encoding="utf-8")
-        temporary.replace(SCORE_FILE)
-
-    except OSError as error:
-        print(f"Could not save score: {error}")
-
-
-def show_leaderboard():
-    records = load_scores()
-
-    if not records:
-        print("No scores recorded yet.")
-        return
-
-    groups = sorted({
-        (row["mode"], row["difficulty"], row["board"])
-        for row in records
-    })
-
-    for mode, difficulty, board in groups:
-        print(f"\n{mode} | {difficulty} | {board}")
-
-        scores = sorted(
-            (
-                row for row in records
-                if (row["mode"], row["difficulty"], row["board"])
-                == (mode, difficulty, board)
-            ),
-            key=lambda row: row["score"],
-            reverse=True
-        )
-
-        for index, row in enumerate(scores[:10], 1):
-            print(f"{index:>2}. {row['name']:<24} {row['score']}")
-
-
-def zen_cycle(width, height):
-    if width % 2:
-        if height % 2 == 0:
-            return [(y, x) for x, y in zen_cycle(height, width)]
-
-        width -= 1
-
-    path = [(0, y) for y in range(height)]
-
-    for x in range(1, width):
-        if x % 2:
-            ys = range(height - 1, 0, -1)
-
-        else:
-            ys = range(1, height)
-
-        path.extend((x, y) for y in ys)
-
-    path.extend((x, 0) for x in range(width - 1, 0, -1))
-
-    return path
-
-
-def spawn_food(width, height, snake, allowed=None):
-    occupied = set(snake)
-
-    if allowed is not None:
-        candidates = allowed
-
-    else:
-        candidates = (
-            (x, y)
-            for y in range(height)
-            for x in range(width)
-        )
-
-    free = [point for point in candidates if point not in occupied]
-
-    return random.choice(free) if free else None
-
-
-def inside_board(point, width, height):
-    x, y = point
-
-    return 0 <= x < width and 0 <= y < height
-
-
-def next_position(head, direction, width, height, borderless=False):
-    target = (head[0] + direction[0], head[1] + direction[1])
-
-    if borderless:
-        return target[0] % width, target[1] % height
-
-    return target if inside_board(target, width, height) else None
-
-
-def body_collision(snake, target, growing):
-    occupied = set(snake)
-
-    if not growing:
-        occupied.discard(snake[-1])
-
-    return target in occupied
-
-
-def change_direction(direction, key, snake):
-    proposed = DIRECTIONS.get(key)
-
-    if proposed is None:
-        return direction
-
-    if len(snake) > 1 and proposed == (-direction[0], -direction[1]):
-        return direction
-
-    return proposed
-
-
-def neighbors(point, width, height):
-    for move in MOVES:
-        target = next_position(point, move, width, height)
-
-        if target is not None:
-            yield target
-
-
-def distances(start, blocked, width, height):
-    queue = deque([start])
-    distance = {start: 0}
-
-    while queue:
-        point = queue.popleft()
-
-        for target in neighbors(point, width, height):
-            if target not in blocked and target not in distance:
-                distance[target] = distance[point] + 1
-                queue.append(target)
-
-    return distance
-
-
-def adaptive_move(snake, food, width, height):
-    candidates = []
-
-    for target in neighbors(snake[0], width, height):
-        growing = target == food
-
-        if body_collision(snake, target, growing):
-            continue
-
-        simulated = deque(snake)
-        simulated.appendleft(target)
-
-        if not growing:
-            simulated.pop()
-
-        if len(simulated) == width * height:
-            return target
-
-        blocked = set(simulated)
-        blocked.discard(target)
-        blocked.discard(simulated[-1])
-
-        reachable = distances(target, blocked, width, height)
-
-        tail_safe = simulated[-1] in reachable
-        food_distance = reachable.get(food, width * height + 1)
-        space = len(reachable)
-
-        enough_space = space >= min(
-            len(simulated),
-            width * height - len(simulated) + 2
-        )
-
-        rank = (
-            tail_safe,
-            enough_space,
-            growing,
-            -food_distance,
-            space
-        )
-
-        candidates.append((rank, target))
-
-    return max(candidates)[1] if candidates else None
-
-
-def display(width, height, snake, food, score, mode, difficulty, undos):
-    head = snake[0]
-    body = set(snake)
-    body.discard(head)
-
-    output = [
-        "\033[H",
-        f"{mode} | {difficulty} | score: {score} | U: undo ({undos}) | Q: quit\n"
-    ]
-
-    for y in range(height):
-        row = []
-
-        for x in range(width):
-            point = (x, y)
-
-            if point == head:
-                row.append(HEAD)
-
-            elif point in body:
-                row.append(BODY)
-
-            elif point == food:
-                row.append(FOOD)
-
-            else:
-                row.append(BG[(x + y) % 2])
-
-        output.append("".join(row) + "\n")
-
-    output.append("\033[J")
-
-    sys.stdout.write("".join(output))
-    sys.stdout.flush()
-
-
-@contextmanager
-def raw_keyboard():
-    if os.name != "nt" and sys.stdin.isatty():
-        fd = sys.stdin.fileno()
-        previous = termios.tcgetattr(fd)
-        tty.setcbreak(fd)
-
+def dimensions():
+    while True:
         try:
-            yield
+            width = int(input("x (width): "))
+            height = int(input("y (height): "))
 
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, previous)
-
-    else:
-        yield
-
-
-def get_key():
-    if os.name == "nt":
-        key = None
-
-        while msvcrt.kbhit():
-            char = msvcrt.getwch()
-
-            if char in ("\x00", "\xe0"):
-                arrows = {
-                    "H": "up",
-                    "P": "down",
-                    "K": "left",
-                    "M": "right"
-                }
-
-                key = arrows.get(msvcrt.getwch(), key)
-
-            else:
-                char = char.lower()
-
-                if char in ("q", "u"):
-                    return char
-
-                if char in DIRECTIONS:
-                    key = char
-
-        return key
-
-    if not sys.stdin.isatty():
-        return None
-
-    fd = sys.stdin.fileno()
-
-    if not select.select([fd], [], [], 0)[0]:
-        return None
-
-    data = os.read(fd, 64).decode(errors="ignore")
-
-    arrows = {
-        "\x1b[A": "up",
-        "\x1b[B": "down",
-        "\x1b[D": "left",
-        "\x1b[C": "right"
-    }
-
-    key = None
-    index = 0
-
-    while index < len(data):
-        sequence = data[index:index + 3]
-
-        if sequence in arrows:
-            key = arrows[sequence]
-            index += 3
+        except ValueError:
+            print("Enter whole numbers.")
             continue
 
-        char = data[index].lower()
+        if 2 > min(width, height):
+            print("Both dimensions must be at least 2.")
+            continue
 
-        if char in ("q", "u"):
-            return char
+        return width, height
 
-        if char in DIRECTIONS:
-            key = char
+def check_terminal(width, height):
+    columns, lines = shutil.get_terminal_size((80, 24))
 
-        index += 1
+    required_lines = 3 + height
+    required_columns = max(75, 2 * width)
 
-    return key
-
+    if required_lines > lines or required_columns > columns:
+        print(f"Tip: enlarge your terminal to at least {required_columns} columns × {required_lines} lines.")
+        input("Press Enter to start...")
 
 def run(width, height, mode, difficulty, delay):
-    zen = mode == "ZEN"
-    adaptive = mode == "ZEN AI"
     borderless = mode == "BORDERLESS"
+    adaptive = mode == "ZEN AI"
+    zen = mode == "ZEN"
 
-    path = zen_cycle(width, height) if zen else None
-    next_index = 1 if zen else 0
     direction = (1, 0)
+    next_index = 1 if zen else 0
+    path = zen_cycle(width, height) if zen else None
 
     snake = deque([
         path[0] if zen else (width // 2, height // 2)
@@ -500,13 +180,10 @@ def run(width, height, mode, difficulty, delay):
 
     food = spawn_food(width, height, snake, path)
 
-    score = 0
-    won = False
-    quit_game = False
-    reason = ""
-
     history = deque(maxlen=100)
-    used_undo = False
+    reason = ""
+    score = 0
+    won = quit_game = used_undo = False
 
     sys.stdout.write("\033[2J\033[?25l")
     sys.stdout.flush()
@@ -546,7 +223,7 @@ def run(width, height, mode, difficulty, delay):
 
                 if zen:
                     target = path[next_index]
-                    next_index = (next_index + 1) % len(path)
+                    next_index = (1 + next_index) % len(path)
 
                 elif adaptive:
                     target = adaptive_move(snake, food, width, height)
@@ -559,7 +236,7 @@ def run(width, height, mode, difficulty, delay):
                         height, borderless
                     )
 
-                growing = target == food
+                growing = food == target
 
                 if target is None or body_collision(snake, target, growing):
                     if adaptive:
@@ -633,55 +310,353 @@ def run(width, height, mode, difficulty, delay):
     if used_undo:
         print("Practice run: scores with undo are not ranked.")
 
-    elif not zen and not adaptive:
+    elif not (zen or adaptive):
         save_score(mode, difficulty, width, height, score)
 
+@contextmanager
+def raw_keyboard():
+    if os.name != "nt" and sys.stdin.isatty():
+        fd = sys.stdin.fileno()
+        previous = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
 
-def check_terminal(width, height):
-    columns, lines = shutil.get_terminal_size((80, 24))
+        try:
+            yield
 
-    required_columns = max(width * 2, 75)
-    required_lines = height + 3
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, previous)
 
-    if columns < required_columns or lines < required_lines:
-        print(f"Tip: enlarge your terminal to at least {required_columns} columns × {required_lines} lines.")
-        input("Press Enter to start...")
+    else:
+        yield
 
-
-def main():
+def get_key():
     if os.name == "nt":
-        os.system("")
+        key = None
+
+        while msvcrt.kbhit():
+            char = msvcrt.getwch()
+
+            if char in ("\x00", "\xe0"):
+                arrows = {
+                    "H": "up",
+                    "P": "down",
+                    "K": "left",
+                    "M": "right"
+                }
+
+                key = arrows.get(msvcrt.getwch(), key)
+
+            else:
+                char = char.lower()
+
+                if char in ("q", "u"):
+                    return char
+
+                if char in DIRECTIONS:
+                    key = char
+
+        return key
 
     if not sys.stdin.isatty():
-        print("Run this game in an interactive terminal.")
+        return None
+
+    fd = sys.stdin.fileno()
+
+    if not select.select([fd], [], [], 0)[0]:
+        return None
+
+    data = os.read(fd, 64).decode(errors="ignore")
+
+    arrows = {
+        "\x1b[A": "up",
+        "\x1b[B": "down",
+        "\x1b[D": "left",
+        "\x1b[C": "right"
+    }
+
+    index = 0
+    key = None
+
+    while index < len(data):
+        sequence = data[index:3 + index]
+
+        if sequence in arrows:
+            key = arrows[sequence]
+            index += 3
+            continue
+
+        char = data[index].lower()
+
+        if char in ("q", "u"):
+            return char
+
+        if char in DIRECTIONS:
+            key = char
+
+        index += 1
+
+    return key
+
+def display(width, height, snake, food, score, mode, difficulty, undos):
+    body = set(snake)
+    head = snake[0]
+    body.discard(head)
+
+    output = [
+        "\033[H",
+        f"{mode} | {difficulty} | score: {score} | U: undo ({undos}) | Q: quit\n"
+    ]
+
+    for y in range(height):
+        row = []
+
+        for x in range(width):
+            point = (x, y)
+
+            if point == head:
+                row.append(HEAD)
+
+            elif point in body:
+                row.append(BODY)
+
+            elif point == food:
+                row.append(FOOD)
+
+            else:
+                row.append(BG[(y + x) % 2])
+
+        output.append("".join(row) + "\n")
+
+    output.append("\033[J")
+
+    sys.stdout.write("".join(output))
+    sys.stdout.flush()
+
+def change_direction(direction, key, snake):
+    proposed = DIRECTIONS.get(key)
+
+    if proposed is None:
+        return direction
+
+    if len(snake) > 1 and (-direction[0], -direction[1]) == proposed:
+        return direction
+
+    return proposed
+
+def next_position(head, direction, width, height, borderless=False):
+    target = (direction[0] + head[0], direction[1] + head[1])
+
+    if not borderless:
+        return target if inside_board(target, width, height) else None
+
+    x, y = target
+    return x % width, y % height
+
+def inside_board(point, width, height):
+    x, y = point
+
+    return width > x >= 0 and height > y >= 0
+
+def body_collision(snake, target, growing):
+    occupied = set(snake)
+
+    if growing:
+        return target in occupied
+
+    occupied.discard(snake[-1])
+    return target in occupied
+
+def spawn_food(width, height, snake, allowed=None):
+    occupied = set(snake)
+
+    if allowed is None:
+        candidates = (
+            (x, y)
+            for y in range(height)
+            for x in range(width)
+        )
+    else:
+        candidates = allowed
+
+    free = [point for point in candidates if point not in occupied]
+
+    return random.choice(free) if free else None
+
+def adaptive_move(snake, food, width, height):
+    candidates = []
+
+    for target in neighbors(snake[0], width, height):
+        growing = food == target
+
+        if body_collision(snake, target, growing):
+            continue
+
+        simulated = deque(snake)
+        simulated.appendleft(target)
+
+        if not growing:
+            simulated.pop()
+
+        if height * width == len(simulated):
+            return target
+
+        blocked = set(simulated)
+        blocked.discard(target)
+        blocked.discard(simulated[-1])
+
+        reachable = distances(target, blocked, width, height)
+
+        space = len(reachable)
+        food_distance = reachable.get(food, 1 + height * width)
+        tail_safe = simulated[-1] in reachable
+
+        enough_space = space >= min(
+            len(simulated),
+            2 + height * width - len(simulated)
+        )
+
+        rank = (
+            tail_safe,
+            enough_space,
+            growing,
+            -food_distance,
+            space
+        )
+
+        candidates.append((rank, target))
+
+    return max(candidates)[1] if candidates else None
+
+def distances(start, blocked, width, height):
+    distance = {start: 0}
+    queue = deque([start])
+
+    while queue:
+        point = queue.popleft()
+
+        for target in neighbors(point, width, height):
+            if target not in blocked and target not in distance:
+                distance[target] = 1 + distance[point]
+                queue.append(target)
+
+    return distance
+
+def neighbors(point, width, height):
+    for move in MOVES:
+        target = next_position(point, move, width, height)
+
+        if target is not None:
+            yield target
+
+def zen_cycle(width, height):
+    if width % 2 and height % 2 == 0:
+        return [(y, x) for x, y in zen_cycle(height, width)]
+
+    if width % 2:
+        width -= 1
+
+    path = [(0, y) for y in range(height)]
+
+    for x in range(1, width):
+        if x % 2 == 0:
+            ys = range(1, height)
+        else:
+            ys = range(height - 1, 0, -1)
+
+        path.extend((x, y) for y in ys)
+
+    path.extend((x, 0) for x in range(width - 1, 0, -1))
+
+    return path
+
+def show_leaderboard():
+    records = load_scores()
+
+    if not records:
+        print("No scores recorded yet.")
         return
 
+    groups = sorted({
+        (row["mode"], row["difficulty"], row["board"])
+        for row in records
+    })
+
+    for mode, difficulty, board in groups:
+        print(f"\n{mode} | {difficulty} | {board}")
+
+        scores = sorted(
+            (
+                row for row in records
+                if (row["mode"], row["difficulty"], row["board"])
+                == (mode, difficulty, board)
+            ),
+            key=lambda row: row["score"],
+            reverse=True
+        )
+
+        for index, row in enumerate(scores[:10], 1):
+            print(f"{index:>2}. {row['name']:<24} {row['score']}")
+
+def save_score(mode, difficulty, width, height, score):
+    if score <= 0:
+        return
+
+    name = input("Leaderboard name [Player]: ").strip()[:24] or "Player"
+    records = load_scores()
+    board = f"{width}x{height}"
+
+    records.append({
+        "name": name,
+        "mode": mode,
+        "difficulty": difficulty,
+        "board": board,
+        "score": score
+    })
+
+    group = sorted(
+        (
+            row for row in records
+            if (row["mode"], row["difficulty"], row["board"])
+            == (mode, difficulty, board)
+        ),
+        key=lambda row: row["score"],
+        reverse=True
+    )[:10]
+
+    records = [
+        row for row in records
+        if (row["mode"], row["difficulty"], row["board"])
+        != (mode, difficulty, board)
+    ] + group
+
+    temporary = SCORE_FILE.with_suffix(".tmp")
+
     try:
-        while True:
-            mode = choose_mode()
+        temporary.write_text(json.dumps(records, indent=2), encoding="utf-8")
+        temporary.replace(SCORE_FILE)
 
-            if mode is None:
-                return
+    except OSError as error:
+        print(f"Could not save score: {error}")
 
-            width, height = dimensions()
-            difficulty, delay = choose_difficulty()
+def load_scores():
+    try:
+        data = json.loads(SCORE_FILE.read_text(encoding="utf-8"))
 
-            check_terminal(width, height)
+        if not isinstance(data, list):
+            return []
 
-            if mode == "ZEN" and width % 2 and height % 2:
-                print("Both dimensions are odd. Hamiltonian mode leaves one column unused.")
-                input("Press Enter to start...")
+        return [
+            row for row in data
+            if isinstance(row, dict)
+            and isinstance(row.get("score"), int)
+            and all(
+                isinstance(row.get(key), str)
+                for key in ("mode", "difficulty", "board", "name")
+            )
+        ]
 
-            elif mode == "BORDERLESS":
-                print("Cross any edge to appear on the opposite side.")
-                print("Body collisions still count.")
-                input("Press Enter to start...")
-
-            run(width, height, mode, difficulty, delay)
-
-    except (KeyboardInterrupt, EOFError):
-        print("\nGoodbye!")
-
+    except (OSError, ValueError):
+        return []
 
 if __name__ == "__main__":
     main()
