@@ -1,19 +1,29 @@
-import json
-import os
-import random
-import select
 import shutil
 import sys
 import time
 from collections import deque
 from contextlib import contextmanager
+import random
+import json
+import select
 from pathlib import Path
+import os
 
 if os.name == "nt":
     import msvcrt
 else:
     import termios
     import tty
+
+DIRECTIONS = {
+    "w": (0, -1),
+    "s": (0, 1),
+    "a": (-1, 0),
+    "d": (1, 0),
+    "up": (0, -1),
+    "down": (0, 1),
+    "left": (-1, 0),
+    "right": (1, 0)
 
 MODES = {
     "1": "PLAY",
@@ -27,16 +37,6 @@ DIFFICULTIES = {
     "2": ("Normal", 0.13),
     "3": ("Hard", 0.065)
 }
-
-DIRECTIONS = {
-    "w": (0, -1),
-    "s": (0, 1),
-    "a": (-1, 0),
-    "d": (1, 0),
-    "up": (0, -1),
-    "down": (0, 1),
-    "left": (-1, 0),
-    "right": (1, 0)
 }
 
 MOVES = ((0, -1), (0, 1), (-1, 0), (1, 0))
@@ -541,13 +541,6 @@ def distances(start, blocked, width, height):
 
     return distance
 
-def neighbors(point, width, height):
-    for move in MOVES:
-        target = next_position(point, move, width, height)
-
-        if target is not None:
-            yield target
-
 def zen_cycle(width, height):
     if width % 2 and height % 2 == 0:
         return [(y, x) for x, y in zen_cycle(height, width)]
@@ -568,6 +561,13 @@ def zen_cycle(width, height):
     path.extend((x, 0) for x in range(width - 1, 0, -1))
 
     return path
+def neighbors(point, width, height):
+    for move in MOVES:
+        target = next_position(point, move, width, height)
+
+        if target is not None:
+            yield target
+
 
 def show_leaderboard():
     records = load_scores()
