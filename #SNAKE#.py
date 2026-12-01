@@ -1,12 +1,12 @@
+import json
+import os
+import random
+import select
 import shutil
 import sys
-from contextlib import contextmanager
 import time
 from collections import deque
-import json
-import random
-import os
-import select
+from contextlib import contextmanager
 from pathlib import Path
 
 if os.name == "nt":
@@ -197,6 +197,16 @@ def adaptive_move(snake, food, width, height):
     return max(candidates)[1] if candidates else None
 
 
+def make_snapshot(snake, food, score, direction, next_index):
+    return deque(snake), food, score, direction, next_index, random.getstate()
+
+
+def restore_snapshot(history):
+    snake, food, score, direction, next_index, rng = history.pop()
+    random.setstate(rng)
+    return snake, food, score, direction, next_index
+
+
 @contextmanager
 def raw_keyboard():
     if os.name != "nt" and sys.stdin.isatty():
@@ -214,73 +224,63 @@ def raw_keyboard():
         yield
 
 
-def get_key():
-    if os.name == "nt":
-        key = None
+def get_windows_key():
+    arrows = {"H": "up", "P": "down", "K": "left", "M": "right"}
+    key = None
 
-        while msvcrt.kbhit():
-            char = msvcrt.getwch()
+    while msvcrt.kbhit():
+        char = msvcrt.getwch()
 
-            if char in ("\x00", "\xe0"):
-                arrows = {
-                    "H": "up",
-                    "P": "down",
-                    "K": "left",
-                    "M": "right"
-                }
+        if char in ("\x00", "\xe0"):
+            key = arrows.get(msvcrt.getwch(), key)
+            continue
 
-                key = arrows.get(msvcrt.getwch(), key)
+        char = char.lower()
+        if char in ("q", "u"):
+            return char
+        if char in DIRECTIONS:
+            key = char
 
-            else:
-                char = char.lower()
+    return key
 
-                if char in ("q", "u"):
-                    return char
 
-                if char in DIRECTIONS:
-                    key = char
-
-        return key
-
-    if not sys.stdin.isatty():
-        return None
-
-    fd = sys.stdin.fileno()
-
-    if not select.select([fd], [], [], 0)[0]:
-        return None
-
-    data = os.read(fd, 64).decode(errors="ignore")
-
+def parse_terminal_keys(data):
     arrows = {
-        "\x1b[A": "up",
-        "\x1b[B": "down",
-        "\x1b[D": "left",
-        "\x1b[C": "right"
+        "\x1b[A": "up", "\x1b[B": "down",
+        "\x1b[D": "left", "\x1b[C": "right"
     }
-
     index = 0
     key = None
 
     while index < len(data):
-        sequence = data[index:3 + index]
-
+        sequence = data[index:index + 3]
         if sequence in arrows:
             key = arrows[sequence]
             index += 3
             continue
 
         char = data[index].lower()
-
         if char in ("q", "u"):
             return char
-
         if char in DIRECTIONS:
             key = char
-
         index += 1
 
     return key
+
+
+def get_key():
+    if os.name == "nt":
+        return get_windows_key()
+
+    if not sys.stdin.isatty():
+        return None
+
+    fd = sys.stdin.fileno()
+    if not select.select([fd], [], [], 0)[0]:
+        return None
+
+    return parse_terminal_keys(os.read(fd, 64).decode(errors="ignore"))
 
 
 def display(width, height, snake, food, score, mode, difficulty, undos):
@@ -317,6 +317,40 @@ def display(width, height, snake, food, score, mode, difficulty, undos):
 
     sys.stdout.write("".join(output))
     sys.stdout.flush()
+
+
+def collision_reason(target, adaptive):
+    if adaptive:
+        return "No legal move."
+    if target is None:
+        return "You hit a wall."
+    return "You hit your own body."
+
+
+def select_target(snake, food, width, height, direction, key, path,
+                  next_index, adaptive, borderless):
+    if path is not None:
+        return path[next_index], direction, (next_index + 1) % len(path)
+
+    if adaptive:
+        return adaptive_move(snake, food, width, height), direction, next_index
+
+    direction = change_direction(direction, key, snake)
+    target = next_position(snake[0], direction, width, height, borderless)
+    return target, direction, next_index
+
+
+def wait_for_recovery(reason):
+    print(f"{reason} U: undo | Q: end game", flush=True)
+
+    while True:
+        time.sleep(0.05)
+        recovery = get_key()
+
+        if recovery == "q" or not sys.stdin.isatty():
+            return False
+        if recovery == "u":
+            return True
 
 
 def load_scores():
@@ -480,24 +514,6 @@ def check_terminal(width, height):
         input("Press Enter to start...")
 
 
-def make_snapshot(snake, food, score, direction, next_index):
-    return deque(snake), food, score, direction, next_index, random.getstate()
-
-
-def restore_snapshot(history):
-    snake, food, score, direction, next_index, rng = history.pop()
-    random.setstate(rng)
-    return snake, food, score, direction, next_index
-
-
-def collision_reason(target, adaptive):
-    if adaptive:
-        return "No legal move."
-    if target is None:
-        return "You hit a wall."
-    return "You hit your own body."
-
-
 def run(width, height, mode, difficulty, delay):
     borderless = mode == "BORDERLESS"
     adaptive = mode == "ZEN AI"
@@ -546,43 +562,20 @@ def run(width, height, mode, difficulty, delay):
 
                 snapshot = make_snapshot(snake, food, score, direction, next_index)
 
-                if zen:
-                    target = path[next_index]
-                    next_index = (1 + next_index) % len(path)
-
-                elif adaptive:
-                    target = adaptive_move(snake, food, width, height)
-
-                else:
-                    direction = change_direction(direction, key, snake)
-
-                    target = next_position(
-                        snake[0], direction, width,
-                        height, borderless
-                    )
+                target, direction, next_index = select_target(
+                    snake, food, width, height, direction, key, path,
+                    next_index, adaptive, borderless
+                )
 
                 growing = food == target
 
                 if target is None or body_collision(snake, target, growing):
                     reason = collision_reason(target, adaptive)
 
-                    if history:
-                        print(f"{reason} U: undo | Q: end game", flush=True)
-
-                        while True:
-                            time.sleep(0.05)
-                            recovery = get_key()
-
-                            if recovery == "q" or not sys.stdin.isatty():
-                                break
-
-                            if recovery == "u":
-                                snake, food, score, direction, next_index = restore_snapshot(history)
-                                used_undo = True
-                                break
-
-                        if recovery == "u":
-                            continue
+                    if history and wait_for_recovery(reason):
+                        snake, food, score, direction, next_index = restore_snapshot(history)
+                        used_undo = True
+                        continue
 
                     break
 
